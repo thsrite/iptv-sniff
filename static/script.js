@@ -129,6 +129,7 @@ document.getElementById('config-form').addEventListener('submit', async (e) => {
 
     // Get EPG URL
     const epgUrl = document.getElementById('epg-url').value;
+    const epgPublicUrl = document.getElementById('epg-public-url').value;
 
     // Get external base URL
     const externalBaseUrl = document.getElementById('external-base-url').value;
@@ -152,6 +153,7 @@ document.getElementById('config-form').addEventListener('submit', async (e) => {
                 custom_params: customParams,
                 metadata_source_url: metadataSourceUrl,
                 epg_url: epgUrl,
+                epg_public_url: epgPublicUrl,
                 external_base_url: externalBaseUrl,
                 database: database,
                 ai_model: {
@@ -310,6 +312,11 @@ async function loadConfig() {
         const epgUrlElement = document.getElementById('epg-url');
         if (epgUrlElement) {
             epgUrlElement.value = config.epg_url || '';
+        }
+
+        const epgPublicUrlElement = document.getElementById('epg-public-url');
+        if (epgPublicUrlElement) {
+            epgPublicUrlElement.value = config.epg_public_url || '';
         }
 
         // Load external base URL
