@@ -107,8 +107,10 @@ const translations = {
         metadataSourceConfig: '元数据源配置',
         metadataSourceUrl: '元数据源URL',
         metadataSourceUrlHint: '在线元数据文件地址，支持M3U和Markdown格式，多个URL用逗号或换行分隔',
-        epgUrl: 'EPG URL',
-        epgUrlHint: 'EPG节目指南数据源地址（XML格式）',
+        epgUrl: 'EPG上游源URL',
+        epgUrlHint: 'EPG节目指南上游地址，支持XML或XML.GZ格式',
+        epgPublicUrl: '公开EPG URL',
+        epgPublicUrlHint: '写入M3U的公开EPG地址，可重定向到本服务的/epg接口',
 
         // Database Configuration
         databaseConfig: '数据库配置',
@@ -289,8 +291,10 @@ const translations = {
         metadataSourceConfig: 'Metadata Source Configuration',
         metadataSourceUrl: 'Metadata Source URL',
         metadataSourceUrlHint: 'Online metadata file URLs (M3U, Markdown). Separate multiple URLs with comma or newline',
-        epgUrl: 'EPG URL',
-        epgUrlHint: 'EPG program guide data source URL (XML format)',
+        epgUrl: 'EPG Upstream URL',
+        epgUrlHint: 'Upstream EPG program guide URL in XML or XML.GZ format',
+        epgPublicUrl: 'Public EPG URL',
+        epgPublicUrlHint: 'Public EPG URL written to M3U; it may redirect to this service\'s /epg endpoint',
 
         // Database Configuration
         databaseConfig: 'Database Configuration',

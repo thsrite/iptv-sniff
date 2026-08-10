@@ -5,9 +5,11 @@ import threading
 import time
 import copy
 import base64
+import gzip
 import requests
 import sys
 import logging
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
@@ -2060,14 +2062,13 @@ def generate_m3u_content(use_external_url=False):
     # Load config to get EPG URL and URL replacement settings
     config = load_config()
     epg_url = config.get('epg_url', '')
+    epg_public_url = config.get('epg_public_url', '') or epg_url
     base_url = config.get('base_url', '')
     external_base_url = config.get('external_base_url', '')
 
     # Build M3U header with EPG URL if configured
-    if epg_url:
-        # Add .gz to the EPG URL
-        epg_url_gz = epg_url + '.gz'
-        m3u_content = f'#EXTM3U url-tvg="{epg_url_gz}"\n\n'
+    if epg_public_url:
+        m3u_content = f'#EXTM3U url-tvg="{epg_public_url}"\n\n'
     else:
         m3u_content = "#EXTM3U\n\n"
 
@@ -2227,15 +2228,15 @@ def get_net():
 
 @app.route('/epg')
 def get_epg():
-    """Get EPG XML content from configured URL"""
+    """Get validated EPG XML content from the configured upstream URL."""
     config = load_config()
     epg_url = config.get('epg_url', '')
 
     if not epg_url:
         return app.response_class(
             response='<?xml version="1.0" encoding="UTF-8"?>\n<tv></tv>',
-            status=200,
-            mimetype='application/xml; charset=utf-8'
+            status=503,
+            content_type='application/xml; charset=utf-8'
         )
 
     try:
@@ -2245,22 +2246,35 @@ def get_epg():
         response = requests.get(epg_url, timeout=60)
         response.raise_for_status()
 
-        xml_content = response.text
+        xml_content = response.content
+        if xml_content.startswith(b'\x1f\x8b'):
+            xml_content = gzip.decompress(xml_content)
+
+        root = ET.fromstring(xml_content)
+        if root.tag != 'tv':
+            raise ET.ParseError('EPG root element must be <tv>')
+        xml_content.decode('utf-8')
 
         print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] EPG fetched successfully, size: {len(xml_content)} bytes")
 
         return app.response_class(
             response=xml_content,
             status=200,
-            mimetype='text/plain; charset=utf-8'
+            content_type='application/xml; charset=utf-8'
         )
-    except Exception as e:
+    except (
+        requests.RequestException,
+        gzip.BadGzipFile,
+        EOFError,
+        OSError,
+        ET.ParseError,
+        UnicodeDecodeError,
+    ) as e:
         print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Error fetching EPG: {str(e)}")
-        error_xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<tv><!-- Error fetching EPG: {str(e)} --></tv>'
         return app.response_class(
-            response=error_xml,
-            status=200,
-            mimetype='application/xml; charset=utf-8'
+            response='<?xml version="1.0" encoding="UTF-8"?>\n<tv></tv>',
+            status=502,
+            content_type='application/xml; charset=utf-8'
         )
 
 
