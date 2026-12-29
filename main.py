@@ -1558,22 +1558,32 @@ def get_channels():
     # Sort filtered channels
     # Sorting rules:
     # 1. Group sort order (grouped channels first, sorted by group order)
-    # 2. Resolution (higher resolution first within same group)
-    # 3. Channel name (natural sorting for names with numbers)
-    # 4. Test status (test_status='failed' channels go to the bottom)
+    # 2. Manual channel order within the group (drag & drop in group management)
+    # 3. Resolution (higher resolution first)
+    # 4. Channel name (natural sorting for names with numbers)
+    # 5. Test status (test_status='failed' channels go to the bottom)
+    # When filtering by a specific group, use that group's order for sorting
+    sort_group_id = group_filter if group_filter in groups else None
+
     def sort_key(item):
         ip, channel = item
 
-        # 1. Group sort order - get minimum sort_order from all groups this channel belongs to
+        # 1. Group sort order + 2. manual channel order within that group
+        #    (get the group with minimum sort_order among all groups this channel belongs to)
         min_sort_order = 9999
+        channel_index = 9999
         for group in channel.get('groups', []):
             group_id = group['id']
+            if sort_group_id and group_id != sort_group_id:
+                continue
             if group_id in groups:
                 sort_order = groups[group_id].get('sort_order', 9999)
                 if sort_order < min_sort_order:
                     min_sort_order = sort_order
+                    group_channels = groups[group_id].get('channels', [])
+                    channel_index = group_channels.index(ip) if ip in group_channels else 9999
 
-        # 2. Resolution (descending - higher resolution first)
+        # 3. Resolution (descending - higher resolution first)
         resolution = channel.get('resolution', '')
         resolution_width = 0
         if resolution:
@@ -1582,7 +1592,7 @@ def get_channels():
             except:
                 resolution_width = 0
 
-        # 3. Channel name (empty names go last within same group)
+        # 4. Channel name (empty names go last within same group)
         # Use natural sorting for names with numbers (e.g., CCTV1, CCTV2, CCTV11)
         name = channel.get('name', '').strip()
         if not name:
@@ -1600,11 +1610,11 @@ def get_channels():
                     sorted_parts.append((1, part))  # (1, str) for text
             name_order = (0, sorted_parts)  # Names with content come first
 
-        # 4. Test status - failed tests go last
+        # 5. Test status - failed tests go last
         test_status = channel.get('test_status', 'success')
         test_status_order = 1 if test_status == 'failed' else 0
 
-        return (min_sort_order, resolution_width, name_order, test_status_order)
+        return (min_sort_order, channel_index, resolution_width, name_order, test_status_order)
 
     sorted_list = sorted(filtered_list, key=sort_key)
 
@@ -1909,6 +1919,39 @@ def remove_channels_from_group(group_id):
 
     return jsonify({"status": "success", "removed": len(channel_ips)})
 
+
+@app.route('/api/groups/<group_id>/channels/reorder', methods=['POST'])
+def reorder_group_channels(group_id):
+    """Update channel order within a group"""
+    if group_id not in groups:
+        return jsonify({"status": "error", "message": "Group not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    order_list = data.get('channels') or data.get('order') or []
+
+    if not order_list:
+        return jsonify({"status": "error", "message": "Channel order required"}), 400
+
+    current_channels = groups[group_id].get('channels', [])
+    current_set = set(current_channels)
+
+    # Keep only channels that belong to this group, ignoring duplicates and unknown channels
+    new_order = []
+    seen = set()
+    for ip in order_list:
+        if ip in current_set and ip not in seen:
+            new_order.append(ip)
+            seen.add(ip)
+
+    # Channels not included in the request keep their relative order at the end
+    new_order.extend(ip for ip in current_channels if ip not in seen)
+
+    groups[group_id]['channels'] = new_order
+    save_groups()
+
+    return jsonify({"status": "success", "channels": new_order})
+
+
 @app.route('/api/channels/import', methods=['POST'])
 def import_channels():
     """Import channels from M3U file"""
@@ -2082,21 +2125,26 @@ def generate_m3u_content(use_external_url=False):
     # Sort channels using the SAME logic as frontend list
     # Sorting rules:
     # 1. Group sort order (grouped channels first, sorted by group order)
-    # 2. Resolution (higher resolution first within same group)
-    # 3. Channel name (natural sorting for names with numbers)
-    # 4. Test status (test_status='failed' channels go to the bottom)
+    # 2. Manual channel order within the group (drag & drop in group management)
+    # 3. Resolution (higher resolution first)
+    # 4. Channel name (natural sorting for names with numbers)
+    # 5. Test status (test_status='failed' channels go to the bottom)
     def sort_key(item):
         ip, channel = item
 
-        # 1. Group sort order - get minimum sort_order from all groups this channel belongs to
+        # 1. Group sort order + 2. manual channel order within that group
+        #    (get the group with minimum sort_order among all groups this channel belongs to)
         min_sort_order = 9999
+        channel_index = 9999
         for group_id, group in groups.items():
-            if ip in group.get('channels', []):
+            group_channels = group.get('channels', [])
+            if ip in group_channels:
                 sort_order = group.get('sort_order', 9999)
                 if sort_order < min_sort_order:
                     min_sort_order = sort_order
+                    channel_index = group_channels.index(ip)
 
-        # 2. Resolution (descending - higher resolution first)
+        # 3. Resolution (descending - higher resolution first)
         resolution = channel.get('resolution', '')
         resolution_width = 0
         if resolution:
@@ -2105,7 +2153,7 @@ def generate_m3u_content(use_external_url=False):
             except:
                 resolution_width = 0
 
-        # 3. Channel name (empty names go last within same group)
+        # 4. Channel name (empty names go last within same group)
         # Use natural sorting for names with numbers (e.g., CCTV1, CCTV2, CCTV11)
         name = channel.get('name', '').strip()
         if not name:
@@ -2123,11 +2171,11 @@ def generate_m3u_content(use_external_url=False):
                     sorted_parts.append((1, part))  # (1, str) for text
             name_order = (0, sorted_parts)  # Names with content come first
 
-        # 4. Test status - failed tests go last
+        # 5. Test status - failed tests go last
         test_status = channel.get('test_status', 'success')
         test_status_order = 1 if test_status == 'failed' else 0
 
-        return (min_sort_order, resolution_width, name_order, test_status_order)
+        return (min_sort_order, channel_index, resolution_width, name_order, test_status_order)
 
     sorted_list = sorted(filtered_list, key=sort_key)
 

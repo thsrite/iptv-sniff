@@ -1620,6 +1620,20 @@ textarea {
     background: #f0f0f0;
 }
 
+.group-channel-item .channel-drag-handle {
+    margin-right: 0;
+    cursor: grab;
+}
+
+.group-channel-item.dragging {
+    opacity: 0.5;
+}
+
+.group-channel-item.drag-over {
+    background: #f0f4ff;
+    box-shadow: inset 0 0 0 2px #667eea;
+}
+
 .channel-checkbox {
     cursor: pointer;
 }

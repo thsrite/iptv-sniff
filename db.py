@@ -72,6 +72,7 @@ class SQLiteDatabase:
             CREATE TABLE IF NOT EXISTS channel_groups (
                 channel_ip TEXT,
                 group_id TEXT,
+                position INTEGER DEFAULT 0,
                 PRIMARY KEY (channel_ip, group_id),
                 FOREIGN KEY (channel_ip) REFERENCES channels(ip) ON DELETE CASCADE,
                 FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
@@ -95,6 +96,12 @@ class SQLiteDatabase:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_channels_test_status ON channels(test_status)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_channels_resolution ON channels(resolution)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_groups_sort_order ON groups(sort_order)')
+
+        # Migrate older databases: add position column used for manual channel ordering
+        cursor.execute('PRAGMA table_info(channel_groups)')
+        channel_groups_columns = [col[1] for col in cursor.fetchall()]
+        if 'position' not in channel_groups_columns:
+            cursor.execute('ALTER TABLE channel_groups ADD COLUMN position INTEGER DEFAULT 0')
 
         conn.commit()
         conn.close()
@@ -254,7 +261,10 @@ class SQLiteDatabase:
             }
 
             # Get channel IPs in this group
-            cursor.execute('SELECT channel_ip FROM channel_groups WHERE group_id = ?', (group_id,))
+            cursor.execute(
+                'SELECT channel_ip FROM channel_groups WHERE group_id = ? ORDER BY position, rowid',
+                (group_id,)
+            )
             channel_ips = [r[0] for r in cursor.fetchall()]
             groups[group_id]['channels'] = channel_ips
 
@@ -280,12 +290,12 @@ class SQLiteDatabase:
                 group.get('sort_order', 9999)
             ))
 
-            # Insert channel-group relationships
-            for channel_ip in group.get('channels', []):
+            # Insert channel-group relationships (position preserves manual channel order)
+            for position, channel_ip in enumerate(group.get('channels', [])):
                 cursor.execute('''
-                    INSERT INTO channel_groups (channel_ip, group_id)
-                    VALUES (?, ?)
-                ''', (channel_ip, group_id))
+                    INSERT INTO channel_groups (channel_ip, group_id, position)
+                    VALUES (?, ?, ?)
+                ''', (channel_ip, group_id, position))
 
         conn.commit()
         conn.close()
@@ -321,11 +331,11 @@ class SQLiteDatabase:
             # Update channels if provided
             if 'channels' in data:
                 cursor.execute('DELETE FROM channel_groups WHERE group_id = ?', (group_id,))
-                for channel_ip in data['channels']:
+                for position, channel_ip in enumerate(data['channels']):
                     cursor.execute('''
-                        INSERT INTO channel_groups (channel_ip, group_id)
-                        VALUES (?, ?)
-                    ''', (channel_ip, group_id))
+                        INSERT INTO channel_groups (channel_ip, group_id, position)
+                        VALUES (?, ?, ?)
+                    ''', (channel_ip, group_id, position))
         else:
             # Insert new group
             cursor.execute('''
@@ -338,11 +348,11 @@ class SQLiteDatabase:
             ))
 
             # Insert channels
-            for channel_ip in data.get('channels', []):
+            for position, channel_ip in enumerate(data.get('channels', [])):
                 cursor.execute('''
-                    INSERT INTO channel_groups (channel_ip, group_id)
-                    VALUES (?, ?)
-                ''', (channel_ip, group_id))
+                    INSERT INTO channel_groups (channel_ip, group_id, position)
+                    VALUES (?, ?, ?)
+                ''', (channel_ip, group_id, position))
 
         conn.commit()
         conn.close()
@@ -493,6 +503,7 @@ class PostgreSQLDatabase:
             CREATE TABLE IF NOT EXISTS channel_groups (
                 channel_ip TEXT,
                 group_id TEXT,
+                position INTEGER DEFAULT 0,
                 PRIMARY KEY (channel_ip, group_id),
                 FOREIGN KEY (channel_ip) REFERENCES channels(ip) ON DELETE CASCADE,
                 FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
@@ -516,6 +527,9 @@ class PostgreSQLDatabase:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_channels_test_status ON channels(test_status)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_channels_resolution ON channels(resolution)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_groups_sort_order ON groups(sort_order)')
+
+        # Migrate older databases: add position column used for manual channel ordering
+        cursor.execute('ALTER TABLE channel_groups ADD COLUMN IF NOT EXISTS position INTEGER DEFAULT 0')
 
         conn.commit()
         conn.close()
@@ -682,7 +696,10 @@ class PostgreSQLDatabase:
             }
 
             # Get channel IPs in this group
-            cursor.execute('SELECT channel_ip FROM channel_groups WHERE group_id = %s', (group_id,))
+            cursor.execute(
+                'SELECT channel_ip FROM channel_groups WHERE group_id = %s ORDER BY position, ctid',
+                (group_id,)
+            )
             channel_ips = [r[0] for r in cursor.fetchall()]
             groups[group_id]['channels'] = channel_ips
 
@@ -708,12 +725,12 @@ class PostgreSQLDatabase:
                 group.get('sort_order', 9999)
             ))
 
-            # Insert channel-group relationships
-            for channel_ip in group.get('channels', []):
+            # Insert channel-group relationships (position preserves manual channel order)
+            for position, channel_ip in enumerate(group.get('channels', [])):
                 cursor.execute('''
-                    INSERT INTO channel_groups (channel_ip, group_id)
-                    VALUES (%s, %s)
-                ''', (channel_ip, group_id))
+                    INSERT INTO channel_groups (channel_ip, group_id, position)
+                    VALUES (%s, %s, %s)
+                ''', (channel_ip, group_id, position))
 
         conn.commit()
         conn.close()
@@ -749,11 +766,11 @@ class PostgreSQLDatabase:
             # Update channels if provided
             if 'channels' in data:
                 cursor.execute('DELETE FROM channel_groups WHERE group_id = %s', (group_id,))
-                for channel_ip in data['channels']:
+                for position, channel_ip in enumerate(data['channels']):
                     cursor.execute('''
-                        INSERT INTO channel_groups (channel_ip, group_id)
-                        VALUES (%s, %s)
-                    ''', (channel_ip, group_id))
+                        INSERT INTO channel_groups (channel_ip, group_id, position)
+                        VALUES (%s, %s, %s)
+                    ''', (channel_ip, group_id, position))
         else:
             # Insert new group
             cursor.execute('''
@@ -766,11 +783,11 @@ class PostgreSQLDatabase:
             ))
 
             # Insert channels
-            for channel_ip in data.get('channels', []):
+            for position, channel_ip in enumerate(data.get('channels', [])):
                 cursor.execute('''
-                    INSERT INTO channel_groups (channel_ip, group_id)
-                    VALUES (%s, %s)
-                ''', (channel_ip, group_id))
+                    INSERT INTO channel_groups (channel_ip, group_id, position)
+                    VALUES (%s, %s, %s)
+                ''', (channel_ip, group_id, position))
 
         conn.commit()
         conn.close()

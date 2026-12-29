@@ -3076,6 +3076,8 @@ async function displayGroupChannels() {
 
                 const item = document.createElement('div');
                 item.className = 'group-channel-item';
+                item.draggable = true;
+                item.dataset.ip = ip;
 
                 const imgHtml = channel.screenshot
                     ? `<img src="${channel.screenshot}" class="channel-thumb" onclick="enlargeImage('${channel.screenshot}')">`
@@ -3105,17 +3107,125 @@ async function displayGroupChannels() {
                 }
 
                 item.innerHTML = `
+                    <span class="drag-handle channel-drag-handle" data-i18n-title="dragToReorder" title="Drag to reorder">☰</span>
                     <input type="checkbox" class="channel-checkbox" data-ip="${ip}">
                     ${imgHtml}
                     <span class="channel-ip">${ip}</span>
                     <span class="channel-name">${channel.name || 'Unnamed'}</span>
                     ${resolutionHtml}
                 `;
+
+                // Drag events for manual ordering within the group
+                item.addEventListener('dragstart', handleChannelDragStart);
+                item.addEventListener('dragend', handleChannelDragEnd);
+                item.addEventListener('dragover', handleChannelDragOver);
+                item.addEventListener('drop', handleChannelDrop);
+                item.addEventListener('dragenter', handleChannelDragEnter);
+                item.addEventListener('dragleave', handleChannelDragLeave);
+
                 channelsList.appendChild(item);
             });
         }
     } catch (error) {
         console.error('Failed to load channel details:', error);
+    }
+}
+
+// Drag and drop handlers for channels within a group
+let draggedChannelElement = null;
+
+function handleChannelDragStart(e) {
+    draggedChannelElement = this;
+    this.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', this.dataset.ip || '');
+}
+
+function handleChannelDragEnd(e) {
+    this.classList.remove('dragging');
+    draggedChannelElement = null;
+
+    // Remove all drag-over classes
+    document.querySelectorAll('.group-channel-item').forEach(item => {
+        item.classList.remove('drag-over');
+    });
+}
+
+function handleChannelDragOver(e) {
+    if (e.preventDefault) {
+        e.preventDefault();
+    }
+    e.dataTransfer.dropEffect = 'move';
+    return false;
+}
+
+function handleChannelDragEnter(e) {
+    if (this !== draggedChannelElement) {
+        this.classList.add('drag-over');
+    }
+}
+
+function handleChannelDragLeave(e) {
+    this.classList.remove('drag-over');
+}
+
+function handleChannelDrop(e) {
+    if (e.stopPropagation) {
+        e.stopPropagation();
+    }
+
+    if (draggedChannelElement && draggedChannelElement !== this) {
+        const allItems = Array.from(this.parentNode.querySelectorAll('.group-channel-item'));
+        const draggedIndex = allItems.indexOf(draggedChannelElement);
+        const targetIndex = allItems.indexOf(this);
+
+        if (draggedIndex < targetIndex) {
+            this.parentNode.insertBefore(draggedChannelElement, this.nextSibling);
+        } else {
+            this.parentNode.insertBefore(draggedChannelElement, this);
+        }
+
+        updateGroupChannelsOrder();
+    }
+
+    if (e.preventDefault) {
+        e.preventDefault();
+    }
+    return false;
+}
+
+// Persist the new channel order of the current group
+async function updateGroupChannelsOrder() {
+    if (!currentGroupId) return;
+
+    const channelsList = document.getElementById('group-channels-list');
+    const items = Array.from(channelsList.querySelectorAll('.group-channel-item'));
+    const orderList = items.map(item => item.dataset.ip);
+    const groupId = currentGroupId;
+
+    try {
+        const response = await fetch(`/api/groups/${groupId}/channels/reorder`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ channels: orderList })
+        });
+
+        const data = await response.json();
+        if (data.status === 'success') {
+            // Keep local caches in sync with the new order
+            if (allGroups[groupId]) {
+                allGroups[groupId].channels = orderList;
+            }
+            if (allGroupsCache && allGroupsCache[groupId]) {
+                allGroupsCache[groupId].channels = orderList;
+            }
+            // Refresh the main channel list (M3U export uses the same order)
+            loadChannels();
+        } else {
+            alert('Failed to update channel order: ' + (data.message || 'Unknown error'));
+        }
+    } catch (error) {
+        console.error('Failed to update channel order:', error);
     }
 }
 
