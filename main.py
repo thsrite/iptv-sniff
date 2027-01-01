@@ -538,27 +538,36 @@ def parse_m3u(content):
                         url = lines[i].strip()
 
                 if url and not url.startswith('#'):
-                    # Extract IP from URL
-                    # Pattern: rtp://239.253.248.77:8000 or http://192.168.3.2:7788/rtp/239.253.248.77:8000
-                    ip_match = re.search(r'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}):(\d+)', url)
-                    if ip_match:
-                        # Use the last IP found in URL (the actual stream IP)
-                        all_ips = re.findall(r'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})', url)
-                        if all_ips:
-                            ip = all_ips[-1]  # Use the last IP (stream IP, not proxy IP)
+                    all_ips = re.findall(r'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})', url)
+                    stream_ip = all_ips[-1] if all_ips else ''
 
-                            channels.append({
-                                'ip': ip,
-                                'name': channel_name,
-                                'tvg_id': tvg_id,
-                                'url': url,
-                                'group': group_title,
-                                'logo': tvg_logo,
-                                'catchup': catchup,
-                                'playback': catchup_source
-                            })
+                    channels.append({
+                        'ip': stream_ip,
+                        'name': channel_name,
+                        'tvg_id': tvg_id,
+                        'url': url,
+                        'group': group_title,
+                        'logo': tvg_logo,
+                        'catchup': catchup,
+                        'playback': catchup_source
+                    })
 
         i += 1
+
+    # Disambiguate channels that share the same IP with different URLs (or have no IPv4)
+    import hashlib
+    urls_by_ip = {}
+    for ch in channels:
+        if ch['ip']:
+            urls_by_ip.setdefault(ch['ip'], set()).add(ch['url'])
+
+    for ch in channels:
+        stream_ip = ch['ip']
+        url_hash = hashlib.sha1(ch['url'].encode('utf-8')).hexdigest()
+        if not stream_ip:
+            ch['ip'] = f"url_{url_hash[:12]}"
+        elif len(urls_by_ip.get(stream_ip, ())) > 1:
+            ch['ip'] = f"{stream_ip}_{url_hash[:8]}"
 
     return channels
 
@@ -1037,6 +1046,69 @@ def test_iptv_stream(base_url, ip, test_id, config, is_retry=False):
 
 
 
+RANGE_PLACEHOLDER_RE = __import__('re').compile(r'\{(\d+)-(\d+)\}')
+
+
+def _expand_range_placeholders(template):
+    """Expand numeric range placeholders like {001-999} or {8000-9999}."""
+    match = RANGE_PLACEHOLDER_RE.search(template)
+    if not match:
+        return [template]
+    start_str, end_str = match.group(1), match.group(2)
+    start_val, end_val = int(start_str), int(end_str)
+    if end_val < start_val:
+        raise ValueError(f"Invalid range placeholder: {match.group(0)}")
+    width = len(start_str) if (start_str.startswith('0') and len(start_str) > 1) else 0
+    results = []
+    for num in range(start_val, end_val + 1):
+        val = str(num).zfill(width) if width else str(num)
+        expanded = template[:match.start()] + val + template[match.end():]
+        results.extend(_expand_range_placeholders(expanded))
+    return results
+
+
+def expand_url_targets(base_url, start_ip=None, end_ip=None):
+    """Expand base_url with {ip} and/or {start-end} placeholders into [(url, key), ...]."""
+    import hashlib
+    has_ip = '{ip}' in base_url
+    has_range = bool(RANGE_PLACEHOLDER_RE.search(base_url))
+
+    ip_list = []
+    if has_ip:
+        if not start_ip or not end_ip:
+            raise ValueError("start_ip and end_ip are required when base_url contains {ip}")
+        ip_parts = start_ip.split('.')
+        base = '.'.join(ip_parts[:3])
+        start_num = int(ip_parts[3])
+        end_num = int(end_ip.split('.')[3])
+        ip_list = [f"{base}.{i}" for i in range(start_num, end_num + 1)]
+    elif not has_range and start_ip and end_ip:
+        ip_parts = start_ip.split('.')
+        base = '.'.join(ip_parts[:3])
+        start_num = int(ip_parts[3])
+        end_num = int(end_ip.split('.')[3])
+        ip_list = [f"{base}.{i}" for i in range(start_num, end_num + 1)]
+
+    targets = []
+    if ip_list:
+        for ip in ip_list:
+            url_with_ip = base_url.replace('{ip}', ip) if has_ip else base_url
+            expanded_urls = _expand_range_placeholders(url_with_ip)
+            for u in expanded_urls:
+                if len(expanded_urls) == 1:
+                    key = ip
+                else:
+                    key = f"{ip}_{hashlib.sha1(u.encode('utf-8')).hexdigest()[:8]}"
+                targets.append((u, key))
+    elif has_range:
+        for u in _expand_range_placeholders(base_url):
+            key = f"url_{hashlib.sha1(u.encode('utf-8')).hexdigest()[:12]}"
+            targets.append((u, key))
+    else:
+        targets.append((base_url, f"url_{hashlib.sha1(base_url.encode('utf-8')).hexdigest()[:12]}"))
+    return targets
+
+
 def run_batch_test(base_url, start_ip, end_ip, test_id):
     """Run batch test for IP range"""
     config = load_config()
@@ -1047,17 +1119,15 @@ def run_batch_test(base_url, start_ip, end_ip, test_id):
         queue_size = 5
 
     # Parse IP range
-    ip_parts = start_ip.split('.')
-    base = '.'.join(ip_parts[:3])
-    start_num = int(ip_parts[3])
-    end_num = int(end_ip.split('.')[3])
+    targets = expand_url_targets(base_url, start_ip, end_ip)
+    total_targets = len(targets)
 
     print(f"\n{'='*60}")
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Starting batch test")
     print(f"Test ID: {test_id}")
     print(f"Base URL: {base_url}")
     print(f"IP Range: {start_ip} to {end_ip}")
-    print(f"Total IPs: {end_num - start_num + 1}")
+    print(f"Total Targets: {total_targets}")
     print(f"Queue Size: {queue_size}")
     print(f"{'='*60}\n")
 
@@ -1068,28 +1138,23 @@ def run_batch_test(base_url, start_ip, end_ip, test_id):
         oldest_test_id = min(test_results.keys())
         del test_results[oldest_test_id]
 
-    # Ensure base_url contains {ip} placeholder
-    if '{ip}' not in base_url:
-        print(f"Warning: base_url doesn't contain {{ip}} placeholder, using as-is: {base_url}")
-
     # No lock needed for dictionary update
     test_results[test_id] = {
         "base_url": base_url,
-        "start_ip": start_ip,
-        "end_ip": end_ip,
+        "start_ip": start_ip or "",
+        "end_ip": end_ip or "",
         "status": "running",
-        "total": end_num - start_num + 1,
+        "total": total_targets,
         "completed": 0,
         "results": {},
         "start_time": datetime.now().isoformat()
     }
 
-    # Test each IP
+    # Test each expanded target
     threads = []
-    for i in range(start_num, end_num + 1):
-        ip = f"{base}.{i}"
-        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Starting thread for IP: {ip}")
-        thread = threading.Thread(target=test_iptv_stream, args=(base_url, ip, test_id, config))
+    for target_url, target_key in targets:
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Starting thread for target: {target_key}")
+        thread = threading.Thread(target=test_iptv_stream, args=(target_url, target_key, test_id, config))
         thread.daemon = True  # Make threads daemon so they don't block
         thread.start()
         threads.append(thread)
@@ -1108,13 +1173,13 @@ def run_batch_test(base_url, start_ip, end_ip, test_id):
                 threads = [t for t in threads if t.is_alive()]
 
     # Don't wait for all threads to complete - let them run in background
-    print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] All {end_num - start_num + 1} test threads started")
+    print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] All {total_targets} test threads started")
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Returning control to Flask - tests running in background")
 
     # Start a monitor thread to check completion
     def monitor_test_completion():
         """Monitor test completion in background"""
-        total_ips = end_num - start_num + 1
+        total_ips = total_targets
 
         while True:
             time.sleep(1)  # Check every second
@@ -1254,8 +1319,10 @@ def start_test():
     start_ip = data.get('start_ip')
     end_ip = data.get('end_ip')
 
-    # Validate required fields
-    if not base_url or not start_ip or not end_ip:
+    # Validate required fields (start_ip/end_ip optional when using {start-end} without {ip})
+    has_range_placeholder = bool(base_url and RANGE_PLACEHOLDER_RE.search(base_url))
+    needs_ip_range = (not has_range_placeholder) or ('{ip}' in base_url)
+    if not base_url or (needs_ip_range and (not start_ip or not end_ip)):
         return jsonify({"status": "error", "message": "Missing required fields: base_url, start_ip, end_ip"}), 400
 
     # Save the user's input to config
